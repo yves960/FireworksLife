@@ -8,6 +8,10 @@
  *      sitemap 200 本域 / canonical+og:url 本域带尾斜杠 / 真 404 / 评论 API 无 clientId。
  * 退出码：0=全过；1=有 FAIL（SKIP 不计败——本地无 Netlify 函数属预期）。
  */
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
 const BASE = (process.env.LIVE_BASE || "https://fireworkslife.netlify.app").replace(/\/$/, "");
 const DOMAIN = new URL(BASE).host;
 // P3-1 修正：host 带端口（localhost:4399）——判本地环境要用 hostname（不带端口）
@@ -15,6 +19,29 @@ const HOSTNAME = new URL(BASE).hostname;
 // 期望域与探活域解耦：本地预演时 LIVE_BASE=localhost 而产物 canonical 是构建域——
 // SITE_EXPECTED 覆盖比较基准（默认同 BASE，线上直跑无需设置）
 const EXPECT = (process.env.SITE_EXPECTED ?? BASE).replace(/\/$/, "");
+
+// 蔚 2026-11-23 单1：本地预演 SITE_EXPECTED 断层——localhost 未设期望域时
+// rss/canonical 两项必然环境性 FAIL（sitemap 防呆只护住了自己，误读陷阱挪了位置）。
+// 修法 (c)：从页面 canonical 标签自动推导期望域，零配置预演即真比对；
+// 推导失败回落修法 (a) 的醒目提示。
+let expectOrigin = EXPECT;
+if ((HOSTNAME === "localhost" || HOSTNAME === "127.0.0.1") && process.env.SITE_EXPECTED === undefined) {
+  try {
+    const probe = await fetch(`${BASE}/`);
+    const html = await probe.text();
+    const derived = html.match(/rel="canonical" href="([^"]+)"/)?.[1] ?? null;
+    if (derived !== null) {
+      expectOrigin = new URL(derived).origin.replace(/\/$/, "");
+      console.log(`· 本地预演：期望域自动推导自页面 canonical → ${expectOrigin}（rss/canonical 按此比对）`);
+    }
+  } catch {
+    /* 推导失败走下方提示 */
+  }
+  if (expectOrigin === EXPECT) {
+    console.log(`⚠ 本地预演未设 SITE_EXPECTED 且 canonical 推导失败——rss.xml / canonical 两项将环境性 FAIL。设 SITE_EXPECTED=<生产域> 可消除`);
+  }
+}
+const EXPECT_FINAL = expectOrigin.replace(/\/$/, "");
 
 const results = [];
 const record = (name, state, detail) => {
@@ -48,7 +75,7 @@ try {
     record("rss.xml", "FAIL", `HTTP ${rss.resp.status}`);
   } else {
     const items = (rss.text.match(/<item>/g) || []).length;
-    const linkOk = rss.text.includes(`<link>${EXPECT}/</link>`) || rss.text.includes(EXPECT);
+    const linkOk = rss.text.includes(`<link>${EXPECT_FINAL}/</link>`) || rss.text.includes(EXPECT_FINAL);
     record("rss.xml", items >= 12 && linkOk ? "PASS" : "FAIL", `items=${items}（≥12）${linkOk ? "" : "，channel.link 非本域"}`);
   }
 
@@ -56,9 +83,17 @@ try {
   // 伪影，输出提示而非裸 FAIL，防止把 dev 预演误读成回归）
   const sitemap = await fetchText("/sitemap-index.xml");
   if (sitemap.resp.status === 404 && (HOSTNAME === "localhost" || HOSTNAME === "127.0.0.1")) {
-    record("sitemap", "SKIP", "404 + 本地环境：astro dev 不产 sitemap——预演请用 `npx astro preview`（真产物缺失仍会 FAIL）");
+    // 蔚 2026-11-23 单2：本地 404 ≠ 无条件 SKIP——astro preview 也走 localhost，
+    // 若 dist 真丢了产物，恰好该抓的回归会被 SKIP 掉。盘上有（dev 场景）才 SKIP；
+    // 盘上没有 = build 回归，FAIL。
+    const distSitemap = existsSync(join(dirname(fileURLToPath(import.meta.url)), "../dist/sitemap-index.xml"));
+    if (distSitemap) {
+      record("sitemap", "SKIP", "404 + 本地 + dist 盘上有产物：astro dev 不产 sitemap——预演请用 `npx astro preview`");
+    } else {
+      record("sitemap", "FAIL", "404 + 本地 + dist 盘上无 sitemap-index.xml——build 回归（产物缺失），非环境伪影");
+    }
   } else {
-  const expectHost = new URL(EXPECT).host;
+  const expectHost = new URL(EXPECT_FINAL).host;
   record("sitemap", sitemap.resp.status === 200 && sitemap.text.includes(expectHost) ? "PASS" : "FAIL", `HTTP ${sitemap.resp.status}${sitemap.text.includes(expectHost) ? "" : "，非本域"}`);
   }
 
@@ -66,8 +101,8 @@ try {
   if (home.resp.status === 200) {
     const canonical = home.text.match(/rel="canonical" href="([^"]+)"/)?.[1] ?? null;
     const ogUrl = home.text.match(/property="og:url" content="([^"]+)"/)?.[1] ?? null;
-    const ok = (u) => u !== null && u === `${EXPECT}/`;
-    record("canonical/og:url", ok(canonical) && ok(ogUrl) ? "PASS" : "FAIL", `canonical=${canonical} og:url=${ogUrl}（期望 ${EXPECT}/）`);
+    const ok = (u) => u !== null && u === `${EXPECT_FINAL}/`;
+    record("canonical/og:url", ok(canonical) && ok(ogUrl) ? "PASS" : "FAIL", `canonical=${canonical} og:url=${ogUrl}（期望 ${EXPECT_FINAL}/）`);
   }
 
   // 6) 随机不存在路径 → 真 404（防 SPA 兜底复活）
