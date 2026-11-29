@@ -42,10 +42,20 @@ if ((HOSTNAME === "localhost" || HOSTNAME === "127.0.0.1") && process.env.SITE_E
   }
 }
 const EXPECT_FINAL = expectOrigin.replace(/\/$/, "");
+// 蔚 2026-11-29 P3-3'：本地 + 无 SITE_EXPECTED + 推导未成——rss/canonical 的 FAIL
+// 属预演环境（dev server 产物与生产 canonical 语义错位），非 build 回归
+const LOCAL_UNDEIVED =
+  (HOSTNAME === "localhost" || HOSTNAME === "127.0.0.1") &&
+  process.env.SITE_EXPECTED === undefined &&
+  expectOrigin === EXPECT;
 
 const results = [];
+let envFailCount = 0;
 const record = (name, state, detail) => {
   results.push({ name, state, detail });
+  // 蔚 2026-11-29 P3-3'：环境性 FAIL 分色计数——本地未推导时 rss/canonical 必然
+  // FAIL，裸 ✗ 会被误读成回归；[预演环境] 前缀 + 汇总单列把它与环境无关的真 FAIL 分开
+  if (state === "FAIL" && name.includes("[预演环境]")) envFailCount += 1;
   console.log(`${state === "PASS" ? "✓" : state === "SKIP" ? "－" : "✗"} ${name}${detail ? ` —— ${detail}` : ""}`);
 };
 
@@ -76,7 +86,8 @@ try {
   } else {
     const items = (rss.text.match(/<item>/g) || []).length;
     const linkOk = rss.text.includes(`<link>${EXPECT_FINAL}/</link>`) || rss.text.includes(EXPECT_FINAL);
-    record("rss.xml", items >= 12 && linkOk ? "PASS" : "FAIL", `items=${items}（≥12）${linkOk ? "" : "，channel.link 非本域"}`);
+    const rssPass = items >= 12 && linkOk;
+    record(rssPass ? "rss.xml" : LOCAL_UNDEIVED ? "rss.xml [预演环境]" : "rss.xml", rssPass ? "PASS" : "FAIL", `items=${items}（≥12）${linkOk ? "" : "，channel.link 非本域"}`);
   }
 
   // 4) sitemap 本域（蔚 2026-11-16 P3-1：astro dev 不产 sitemap——本地 404 属环境
@@ -102,7 +113,8 @@ try {
     const canonical = home.text.match(/rel="canonical" href="([^"]+)"/)?.[1] ?? null;
     const ogUrl = home.text.match(/property="og:url" content="([^"]+)"/)?.[1] ?? null;
     const ok = (u) => u !== null && u === `${EXPECT_FINAL}/`;
-    record("canonical/og:url", ok(canonical) && ok(ogUrl) ? "PASS" : "FAIL", `canonical=${canonical} og:url=${ogUrl}（期望 ${EXPECT_FINAL}/）`);
+    const canonicalPass = ok(canonical) && ok(ogUrl);
+    record(canonicalPass ? "canonical/og:url" : LOCAL_UNDEIVED ? "canonical/og:url [预演环境]" : "canonical/og:url", canonicalPass ? "PASS" : "FAIL", `canonical=${canonical} og:url=${ogUrl}（期望 ${EXPECT_FINAL}/）`);
   }
 
   // 6) 随机不存在路径 → 真 404（防 SPA 兜底复活）
@@ -123,5 +135,9 @@ try {
 
 const fails = results.filter((r) => r.state === "FAIL").length;
 const skips = results.filter((r) => r.state === "SKIP").length;
-console.log(`\nverify-live：${results.length - fails - skips} PASS / ${fails} FAIL / ${skips} SKIP（base=${BASE}）`);
+const envNote =
+  envFailCount > 0
+    ? `（其中 ${envFailCount} 条 [预演环境]——设 SITE_EXPECTED=<生产域> 或用 npx astro preview 预演可消除）`
+    : "";
+console.log(`\nverify-live：${results.length - fails - skips} PASS / ${fails} FAIL / ${skips} SKIP（base=${BASE}）${envNote}`);
 process.exit(fails > 0 ? 1 : 0);

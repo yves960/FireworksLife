@@ -43,6 +43,17 @@ const netlify = (args, opts = {}) =>
 
 const run = (title, command, args, opts = {}) => {
   console.log(`\n== ${title} ==\n$ ${command} ${args.join(" ")}`);
+  // 蔚 2026-11-29 P3-1'：dry-run 时 netlify 命令一律走 stub——此前 link/sites:create
+  // 经 run() 真 spawnSync 绕过 netlify() 包装，无凭证机器必炸 Authentication
+  // required（exists/missing 主场景 EXIT=1 实测，唯一走通的兜底 create 恰好经包装）
+  if (DRY_RUN && command === "netlify") {
+    const stub = netlifyStub(args);
+    if (stub.status !== 0) {
+      console.error(`[deploy:ready] ✗ ${title} 失败（exit ${stub.status}）——链路终止`);
+      process.exit(stub.status ?? 1);
+    }
+    return stub;
+  }
   const result = spawnSync(command, args, { stdio: "inherit", cwd: opts.cwd ?? ROOT, env: process.env });
   if (result.status !== 0) {
     console.error(`[deploy:ready] ✗ ${title} 失败（exit ${result.status}）——链路终止，后续步骤未执行`);
@@ -114,4 +125,9 @@ if (DRY_RUN) {
   run("上线七项验收 verify-live", process.execPath, [verify]);
 }
 
-console.log(`\n[deploy:ready] 🎉 ${SITE_NAME}.netlify.app 上线全链完成（部署 + 验收全绿）`);
+if (DRY_RUN) {
+  // 蔚 2026-11-29 P3-1'：预演未真部署/未跑线上验收——不报全绿
+  console.log(`\n[deploy:ready] 预演完成（场景=${DRY_SCENARIO}）——决策轨迹如上；未执行真实部署与线上验收，全绿话术留正式链`);
+} else {
+  console.log(`\n[deploy:ready] 🎉 ${SITE_NAME}.netlify.app 上线全链完成（部署 + 验收全绿）`);
+}
