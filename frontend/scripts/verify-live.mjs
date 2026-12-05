@@ -51,11 +51,11 @@ const LOCAL_UNDEIVED =
 
 const results = [];
 let envFailCount = 0;
-const record = (name, state, detail) => {
-  results.push({ name, state, detail });
-  // 蔚 2026-11-29 P3-3'：环境性 FAIL 分色计数——本地未推导时 rss/canonical 必然
-  // FAIL，裸 ✗ 会被误读成回归；[预演环境] 前缀 + 汇总单列把它与环境无关的真 FAIL 分开
-  if (state === "FAIL" && name.includes("[预演环境]")) envFailCount += 1;
+// 蔚 2026-12-05 P3-2''：计数与显示话术解耦——env 显式传参（此前 name.includes
+// 耦合：重命名前缀即静默归零，分色退化回裸 ✗ 无告警）。前缀仍做显示，计数走 env
+const record = (name, state, detail, env = false) => {
+  results.push({ name, state, detail, env });
+  if (state === "FAIL" && env) envFailCount += 1;
   console.log(`${state === "PASS" ? "✓" : state === "SKIP" ? "－" : "✗"} ${name}${detail ? ` —— ${detail}` : ""}`);
 };
 
@@ -87,7 +87,7 @@ try {
     const items = (rss.text.match(/<item>/g) || []).length;
     const linkOk = rss.text.includes(`<link>${EXPECT_FINAL}/</link>`) || rss.text.includes(EXPECT_FINAL);
     const rssPass = items >= 12 && linkOk;
-    record(rssPass ? "rss.xml" : LOCAL_UNDEIVED ? "rss.xml [预演环境]" : "rss.xml", rssPass ? "PASS" : "FAIL", `items=${items}（≥12）${linkOk ? "" : "，channel.link 非本域"}`);
+    record(rssPass ? "rss.xml" : LOCAL_UNDEIVED ? "rss.xml [预演环境]" : "rss.xml", rssPass ? "PASS" : "FAIL", `items=${items}（≥12）${linkOk ? "" : "，channel.link 非本域"}`, !rssPass && LOCAL_UNDEIVED);
   }
 
   // 4) sitemap 本域（蔚 2026-11-16 P3-1：astro dev 不产 sitemap——本地 404 属环境
@@ -114,17 +114,43 @@ try {
     const ogUrl = home.text.match(/property="og:url" content="([^"]+)"/)?.[1] ?? null;
     const ok = (u) => u !== null && u === `${EXPECT_FINAL}/`;
     const canonicalPass = ok(canonical) && ok(ogUrl);
-    record(canonicalPass ? "canonical/og:url" : LOCAL_UNDEIVED ? "canonical/og:url [预演环境]" : "canonical/og:url", canonicalPass ? "PASS" : "FAIL", `canonical=${canonical} og:url=${ogUrl}（期望 ${EXPECT_FINAL}/）`);
+    record(canonicalPass ? "canonical/og:url" : LOCAL_UNDEIVED ? "canonical/og:url [预演环境]" : "canonical/og:url", canonicalPass ? "PASS" : "FAIL", `canonical=${canonical} og:url=${ogUrl}（期望 ${EXPECT_FINAL}/）`, !canonicalPass && LOCAL_UNDEIVED);
   }
 
   // 6) 随机不存在路径 → 真 404（防 SPA 兜底复活）
   const ghost = await fetch(`${BASE}/zzz-not-a-page-${Date.now()}`);
   record("真 404", ghost.status === 404 ? "PASS" : "FAIL", `HTTP ${ghost.status}（期望 404，200=有兜底）`);
 
-  // 7) 评论 API 无 clientId（Netlify 函数；本地预览无函数 → SKIP）
+  // 7) 评论 API 无 clientId（Netlify 函数；本地 dev 经 vite 代理有 mock——收编实测）
+  // 蔚 2026-12-05 P3-3''：本地有 mock 时改打真实 mock 路径实测无 clientId，预演
+  // 覆盖 6/7 → 7/7（此前这环只能人工 curl 验）
   const api = await fetch(`${BASE}/api/engagement?path=/`);
   if (api.status === 404) {
-    record("评论 API 无 clientId", "SKIP", "函数未部署（本地预演属预期；线上 404=函数缺失，部署后复查）");
+    // 双候选：站内代理路径（vite proxy 配置存在的环境）→ 直连 mock 服
+    // （npm run mock，MOCK_PORT 默认 4322——mock 自挂 /.netlify/functions/ 拟真
+    // 路径，参数是 slug）。实测无 clientId，预演覆盖 6/7 → 7/7（收编人工 curl 环）
+    const mockPort = process.env.MOCK_PORT ?? "4322";
+    const candidates = [
+      { url: `${BASE}/.netlify/functions/engagement?path=/`, src: "站内代理" },
+      { url: `http://localhost:${mockPort}/.netlify/functions/engagement?slug=verify-probe`, src: `直连 mock :${mockPort}` },
+    ];
+    let mockHit = null;
+    for (const candidate of candidates) {
+      try {
+        const probe = await fetch(candidate.url);
+        if (probe.status === 200) {
+          mockHit = { body: await probe.text(), src: candidate.src };
+          break;
+        }
+      } catch {
+        /* 该候选不可达——试下一个 */
+      }
+    }
+    if (mockHit !== null) {
+      record("评论 API 无 clientId(mock)", mockHit.body.includes("clientId") ? "FAIL" : "PASS", `HTTP 200（${mockHit.src} 实测）${mockHit.body.includes("clientId") ? "，泄漏 clientId" : ""}`);
+    } else {
+      record("评论 API 无 clientId", "SKIP", "函数未部署且本地无 mock（预览预演属预期；线上 404=函数缺失，部署后复查）");
+    }
   } else {
     const body = await api.text();
     record("评论 API 无 clientId", body.includes("clientId") ? "FAIL" : "PASS", `HTTP ${api.status}${body.includes("clientId") ? "，泄漏 clientId" : ""}`);
@@ -133,6 +159,13 @@ try {
   record("网络可达性", "FAIL", String(error.cause?.code ?? error.message));
 }
 
+// 蔚 2026-12-05 P3-2''：自洽断言——前缀出现次数必须等于 envFailCount，
+// 否则显示与计数已漂移（分色退化的显式告警，不再静默）
+const prefixCount = results.filter((r) => r.name.includes("[预演环境]") && r.state === "FAIL").length;
+if (prefixCount !== envFailCount) {
+  console.error(`[verify-live] 自洽断言失败：前缀计数 ${prefixCount} ≠ envFailCount ${envFailCount}——显示与计数漂移，修 record 调用的 env 参数`);
+  process.exitCode = 1;
+}
 const fails = results.filter((r) => r.state === "FAIL").length;
 const skips = results.filter((r) => r.state === "SKIP").length;
 const envNote =

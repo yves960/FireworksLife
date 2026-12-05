@@ -253,6 +253,15 @@ const latestYear = featuredPost ? featuredPost.data.pubDate.getFullYear() : new 
   function filterCards() {
     let visibleCount = 0;
 
+    // 蔚 2026-12-05 P3-1''：置顶卡（hero）参与搜索匹配——搜不中即藏。此前
+    // hero 不随搜索过滤：搜「Java」（置顶文案不含）0 匹配被「顶」成 1 结果，
+    // 搜索语义错位。作用域仅搜索——分类/标签过滤不动 hero；清空搜索即回归。
+    const heroEl = document.querySelector('.hero') as HTMLElement | null;
+    if (heroEl) {
+      const heroMatch = !searchText || normalize(heroEl.textContent || '').includes(searchText);
+      heroEl.style.display = heroMatch ? '' : 'none';
+    }
+
     cards.forEach((card) => {
       const el = card as HTMLElement;
       const category = el.getAttribute('data-category') || '';
