@@ -15,7 +15,7 @@ const latestYear = featuredPost ? featuredPost.data.pubDate.getFullYear() : new 
 ---
 
 <Base title="鱼腹 · 更炫一点的个人博客">
-  <section class="hero">
+  <section class="hero" data-search-text="把日常、代码和灵感，收进鱼腹里慢慢发光。 鱼腹记录技术拆解、工具实践和一些没必要藏起来的生活观察。不是文档仓库，更像一个有情绪、有节奏的个人频道。">
     <div class="hero-copy reveal" style="--reveal-delay: 0">
       <p class="eyebrow">Personal Blog / Design Playground</p>
       <h1>把日常、代码和灵感，收进鱼腹里慢慢发光。</h1>
@@ -256,9 +256,14 @@ const latestYear = featuredPost ? featuredPost.data.pubDate.getFullYear() : new 
     // 蔚 2026-12-05 P3-1''：置顶卡（hero）参与搜索匹配——搜不中即藏。此前
     // hero 不随搜索过滤：搜「Java」（置顶文案不含）0 匹配被「顶」成 1 结果，
     // 搜索语义错位。作用域仅搜索——分类/标签过滤不动 hero；清空搜索即回归。
+    // 蔚 2026-12-11 N4：匹配范围收窄——textContent 连 chrome 装饰词（PERSONAL
+    // BLOG / LATEST SIGNAL）全收，英文 chrome 词参与匹配对用户不可预期；读
+    // data-search-text（标题+副标题真实文案），空态「没找到」与上方「匹配」
+    // hero 同屏的语义摩擦消除
     const heroEl = document.querySelector('.hero') as HTMLElement | null;
     if (heroEl) {
-      const heroMatch = !searchText || normalize(heroEl.textContent || '').includes(searchText);
+      const heroText = heroEl.dataset.searchText ?? heroEl.textContent ?? '';
+      const heroMatch = !searchText || normalize(heroText).includes(searchText);
       heroEl.style.display = heroMatch ? '' : 'none';
     }
 

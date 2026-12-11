@@ -38,7 +38,9 @@ if ((HOSTNAME === "localhost" || HOSTNAME === "127.0.0.1") && process.env.SITE_E
     /* 推导失败走下方提示 */
   }
   if (expectOrigin === EXPECT) {
-    console.log(`⚠ 本地预演未设 SITE_EXPECTED 且 canonical 推导失败——rss.xml / canonical 两项将环境性 FAIL。设 SITE_EXPECTED=<生产域> 可消除`);
+    // 蔚 2026-12-11 N3：⚠ 文案与实际行为对齐——canonical 受 home 探活门控
+    // （探活 FAIL 时 SKIP 非 FAIL），原「两项将环境性 FAIL」过度承诺
+    console.log(`⚠ 本地预演未设 SITE_EXPECTED 且 canonical 推导失败——rss.xml 将环境性 FAIL（canonical 视首页可达性执行或 SKIP）。设 SITE_EXPECTED=<生产域> 可消除`);
   }
 }
 const EXPECT_FINAL = expectOrigin.replace(/\/$/, "");
@@ -77,12 +79,18 @@ try {
   // 2) 首页含「鱼腹」
   if (home.resp.status === 200) {
     record("首页品牌词", home.text.includes("鱼腹") ? "PASS" : "FAIL", "「鱼腹」在首页 HTML");
+  } else {
+    // 蔚 2026-12-11 N2：探活 FAIL 静默降级修复——record 成 SKIP，读者知道
+    // 未执行（此前「2 PASS / 3 FAIL」藏两项）
+    record("首页品牌词", "SKIP", `探活 FAIL（HTTP ${home.resp.status}）未执行`);
   }
 
   // 3) RSS：200 + items≥12 + 本域（单行文件——用正则计数，别信行数）
   const rss = await fetchText("/rss.xml");
   if (rss.resp.status !== 200) {
-    record("rss.xml", "FAIL", `HTTP ${rss.resp.status}`);
+    // 蔚 2026-12-11 N3：404 分支补环境分色——本地未推导时 rss 缺失属预演
+    // 环境（dev/合成服无 rss 产物）；线上 404=真回归（构建产物缺失）
+    record(LOCAL_UNDEIVED ? "rss.xml [预演环境]" : "rss.xml", "FAIL", `HTTP ${rss.resp.status}`, LOCAL_UNDEIVED);
   } else {
     const items = (rss.text.match(/<item>/g) || []).length;
     const linkOk = rss.text.includes(`<link>${EXPECT_FINAL}/</link>`) || rss.text.includes(EXPECT_FINAL);
@@ -115,6 +123,9 @@ try {
     const ok = (u) => u !== null && u === `${EXPECT_FINAL}/`;
     const canonicalPass = ok(canonical) && ok(ogUrl);
     record(canonicalPass ? "canonical/og:url" : LOCAL_UNDEIVED ? "canonical/og:url [预演环境]" : "canonical/og:url", canonicalPass ? "PASS" : "FAIL", `canonical=${canonical} og:url=${ogUrl}（期望 ${EXPECT_FINAL}/）`, !canonicalPass && LOCAL_UNDEIVED);
+  } else {
+    // 蔚 2026-12-11 N2：探活 FAIL 显式 SKIP（同第 2 项）——七项不再静默降级五项
+    record("canonical/og:url", "SKIP", `探活 FAIL（HTTP ${home.resp.status}）未执行`);
   }
 
   // 6) 随机不存在路径 → 真 404（防 SPA 兜底复活）
@@ -124,17 +135,21 @@ try {
   // 7) 评论 API 无 clientId（Netlify 函数；本地 dev 经 vite 代理有 mock——收编实测）
   // 蔚 2026-12-05 P3-3''：本地有 mock 时改打真实 mock 路径实测无 clientId，预演
   // 覆盖 6/7 → 7/7（此前这环只能人工 curl 验）
-  const api = await fetch(`${BASE}/api/engagement?path=/`);
+  // 蔚 2026-12-11 N1：参数契约对齐——真实函数/前端/mock 全用 slug（path 是
+  // 死参数：函数 searchParams.get('slug') 缺即 400，netlify.toml 无 /api 路由
+  // 生产首探必 404——原双候选退化单候选，SKIP 误诊「未部署」实为「参数错」）
+  const api = await fetch(`${BASE}/api/engagement?slug=verify-probe`);
   if (api.status === 404) {
     // 双候选：站内代理路径（vite proxy 配置存在的环境）→ 直连 mock 服
     // （npm run mock，MOCK_PORT 默认 4322——mock 自挂 /.netlify/functions/ 拟真
     // 路径，参数是 slug）。实测无 clientId，预演覆盖 6/7 → 7/7（收编人工 curl 环）
     const mockPort = process.env.MOCK_PORT ?? "4322";
     const candidates = [
-      { url: `${BASE}/.netlify/functions/engagement?path=/`, src: "站内代理" },
+      { url: `${BASE}/.netlify/functions/engagement?slug=verify-probe`, src: "站内代理" },
       { url: `http://localhost:${mockPort}/.netlify/functions/engagement?slug=verify-probe`, src: `直连 mock :${mockPort}` },
     ];
     let mockHit = null;
+    let lastFail = "候选不可达";
     for (const candidate of candidates) {
       try {
         const probe = await fetch(candidate.url);
@@ -142,14 +157,17 @@ try {
           mockHit = { body: await probe.text(), src: candidate.src };
           break;
         }
+        lastFail = probe.status === 400 ? "400 参数错" : `HTTP ${probe.status}（无函数）`;
       } catch {
-        /* 该候选不可达——试下一个 */
+        lastFail = "连接拒绝（无 mock 服）";
       }
     }
     if (mockHit !== null) {
       record("评论 API 无 clientId(mock)", mockHit.body.includes("clientId") ? "FAIL" : "PASS", `HTTP 200（${mockHit.src} 实测）${mockHit.body.includes("clientId") ? "，泄漏 clientId" : ""}`);
     } else {
-      record("评论 API 无 clientId", "SKIP", "函数未部署且本地无 mock（预览预演属预期；线上 404=函数缺失，部署后复查）");
+      // 蔚 2026-12-11 N1：SKIP 文案按候选失败原因分流——400 参数错 / 无函数 /
+      // 连接拒绝不再混作「未部署」
+      record("评论 API 无 clientId", "SKIP", `函数未部署（首探 ${api.status}；候选末态 ${lastFail}）——部署后复查`);
     }
   } else {
     const body = await api.text();
