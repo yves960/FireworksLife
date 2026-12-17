@@ -15,7 +15,7 @@ const latestYear = featuredPost ? featuredPost.data.pubDate.getFullYear() : new 
 ---
 
 <Base title="鱼腹 · 更炫一点的个人博客">
-  <section class="hero" data-search-text="把日常、代码和灵感，收进鱼腹里慢慢发光。 鱼腹记录技术拆解、工具实践和一些没必要藏起来的生活观察。不是文档仓库，更像一个有情绪、有节奏的个人频道。">
+  <section class="hero">
     <div class="hero-copy reveal" style="--reveal-delay: 0">
       <p class="eyebrow">Personal Blog / Design Playground</p>
       <h1>把日常、代码和灵感，收进鱼腹里慢慢发光。</h1>
@@ -196,6 +196,20 @@ const latestYear = featuredPost ? featuredPost.data.pubDate.getFullYear() : new 
   const subTagTabs = document.querySelectorAll('.subtag-tab');
   const cards = document.querySelectorAll('.post-card');
   const noResults = document.getElementById('noResults');
+  // 蔚 2026-12-17 P3-A：noResults 原文捕获（innerHTML 保子结构——命中分支换
+  // 口径后未命中路径要完整还原）
+  const noResultsOriginal = noResults?.innerHTML ?? '';
+  // 蔚 2026-12-17 P3-B：data-search-text 单一事实源派生——原模板硬编码复制
+  // h1+hero-text 文案（双源债：文案改版时匹配源静默漂移，hero 搜不到自己
+  // 屏上显示的字）。DOM 就绪时从 .hero-copy h1 + .hero-text 派生（构建即合同）
+  const heroRoot = document.querySelector('.hero') as HTMLElement | null;
+  if (heroRoot && !heroRoot.dataset.searchText) {
+    const heroHeading = heroRoot.querySelector('.hero-copy h1');
+    const heroSub = heroRoot.querySelector('.hero-text');
+    heroRoot.dataset.searchText = `${heroHeading?.textContent ?? ''} ${heroSub?.textContent ?? ''}`
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
   const subTagTabsContainer = document.getElementById('subTagTabs');
   const favoritesShell = document.getElementById('favoritesShell');
   const favoritesGrid = document.getElementById('favoritesGrid');
@@ -260,10 +274,15 @@ const latestYear = featuredPost ? featuredPost.data.pubDate.getFullYear() : new 
     // BLOG / LATEST SIGNAL）全收，英文 chrome 词参与匹配对用户不可预期；读
     // data-search-text（标题+副标题真实文案），空态「没找到」与上方「匹配」
     // hero 同屏的语义摩擦消除
+    // 蔚 2026-12-17 P3-C（评估后挂账）：featured-card 寄居 .hero——搜置顶文摘要
+    // 词时随 hero 整体隐藏（卡片流有副本无搜索性丢失；置顶地位在搜索态失效属
+    // 产品 polish，与下次搜索 UX 迭代合并——移出/分区两条路径均有布局风险，
+    // 与收益不成比例，蔚明示「你评估」，本单挂账）
     const heroEl = document.querySelector('.hero') as HTMLElement | null;
+    let heroMatch = true;
     if (heroEl) {
       const heroText = heroEl.dataset.searchText ?? heroEl.textContent ?? '';
-      const heroMatch = !searchText || normalize(heroText).includes(searchText);
+      heroMatch = !searchText || normalize(heroText).includes(searchText);
       heroEl.style.display = heroMatch ? '' : 'none';
     }
 
@@ -290,6 +309,12 @@ const latestYear = featuredPost ? featuredPost.data.pubDate.getFullYear() : new 
       noResults.style.display = visibleCount === 0 ? 'block' : 'none';
       if (visibleCount === 0) {
         noResults.classList.add('is-visible');
+        // 蔚 2026-12-17 P3-A：hero 命中与空态同屏的语义摩擦——「没有找到匹配
+        // 的文章」+ 上方摆着命中的 hero 导语（N4 只清了 chrome 词路径，真实
+        // 文案路径原样）。命中分支换口径；未命中完整还原原文
+        noResults.innerHTML = searchText && heroMatch
+          ? '没有匹配的文章——但站点导语命中了这个关键词'
+          : noResultsOriginal;
       }
     }
 
@@ -298,8 +323,14 @@ const latestYear = featuredPost ? featuredPost.data.pubDate.getFullYear() : new 
     }
 
     if (searchCount) {
-      searchCount.textContent =
-        searchText || currentCategory !== '全部' || currentTag ? `找到 ${visibleCount} 篇` : '';
+      if (searchText || currentCategory !== '全部' || currentTag) {
+        // 蔚 2026-12-17 P3-A：计数显式化——hero 命中且文章零匹配时点破导语命中
+        searchCount.textContent = searchText && heroMatch
+          ? `找到 ${visibleCount} 篇文章 · 导语命中`
+          : `找到 ${visibleCount} 篇`;
+      } else {
+        searchCount.textContent = '';
+      }
     }
 
     shownLimit = PAGE_SIZE;
